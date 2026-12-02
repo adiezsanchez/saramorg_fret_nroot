@@ -136,6 +136,54 @@ def map_df_column_to_labels(
 
     return out
 
+
+def _tip_is_on_low_centroid2(props_df, axis_max, tip_column="tip_cell"):
+    """Return True when the single tip cell lies on the low half of centroid-2.
+
+    The tip is the unique row with ``tip_column == 1``. Low means
+    ``centroid-2 <= axis_max / 2`` (closer to 0 than to the far end).
+
+    Args:
+        props_df (pd.DataFrame): Per-nucleus table with ``centroid-2`` and ``tip_column``.
+        axis_max (float): Far end of the centroid-2 axis (image X size or data max).
+        tip_column (str): Binary tip flag. Default is ``"tip_cell"``.
+
+    Returns:
+        bool: True if the tip should stay on the left; False if X should be mirrored.
+
+    Raises:
+        ValueError: If ``tip_column`` is missing or is not exactly 1 on one row.
+    """
+    if tip_column not in props_df.columns:
+        raise ValueError(
+            f"Column '{tip_column}' is required to orient the root tip along centroid-2."
+        )
+    tip_rows = props_df.loc[props_df[tip_column] == 1]
+    if len(tip_rows) != 1:
+        raise ValueError(
+            f"Expected exactly one row with {tip_column} == 1, found {len(tip_rows)}."
+        )
+    tip_x = float(tip_rows["centroid-2"].iloc[0])
+    return tip_x <= (float(axis_max) / 2.0)
+
+
+def _mirror_centroid2(x, axis_max):
+    """Reflect plotted centroid-2 coordinates through the middle of that axis.
+
+    ``axis_max - x`` swaps the low and high ends. Y and Z are not touched.
+    The source DataFrame is left unchanged; only the values passed to scatter change.
+
+    Args:
+        x (array-like): centroid-2 coordinates.
+        axis_max (float): Far end of the centroid-2 axis. A point at 0 maps to
+            ``axis_max`` and a point at ``axis_max`` maps to 0.
+
+    Returns:
+        array-like: Mirrored centroid-2 coordinates.
+    """
+    return axis_max - x
+
+
 def plot_prop_to_3d_centroids(
     props_df,
     value_column="depth_cluster_id",
@@ -148,11 +196,17 @@ def plot_prop_to_3d_centroids(
     save_fig=False,
     fig_filename=None,
     fig_savepath=None,
-    visualize=False
+    visualize=False,
+    align_tip_left=True,
 ):
     """
     Visualizes per-nucleus property by mapping values from a DataFrame to 3D centroid scatter plot.
     Similar in logic to map_df_column_to_labels but uses 3D centroid scatter, not Napari nor nuclei_labels.
+
+    When ``align_tip_left`` is True, the unique ``tip_cell`` (value 1) sets orientation along
+    centroid-2. A tip on the low half of that axis is left as-is. A tip on the high half is
+    mirrored with ``axis_max - centroid-2`` so the tip faces left, near 0. centroid-1, centroid-0,
+    and the source DataFrame are unchanged.
 
     Args:
         props_df (pd.DataFrame): DataFrame with centroid columns and a value column for coloring.
@@ -166,12 +220,21 @@ def plot_prop_to_3d_centroids(
         save_fig (bool): If True, save the plot as a PNG using fig_filename and fig_savepath.
         fig_filename (str or None): Name of the file to save (should end with .png). Required if save_fig is True.
         fig_savepath (str or None): Directory to save figure. Required if save_fig is True.
+        visualize (bool): If True, show the matplotlib figure.
+        align_tip_left (bool): If True, mirror centroid-2 when the tip cell is on the high-X side.
     """
     # Extract centroid columns (assumes columns named centroid-2,1,0 for X,Y,Z respectively)
     x = props_df["centroid-2"]  # X spatial axis (axis=2)
     y = props_df["centroid-1"]  # Y spatial axis (axis=1)
     z = props_df["centroid-0"]  # Z spatial axis (axis=0)
     values = props_df[value_column]
+
+    if nuclei_labels_shape is not None and len(nuclei_labels_shape) == 3:
+        axis_max = nuclei_labels_shape[2]
+    else:
+        axis_max = np.nanmax(x)
+    if align_tip_left and not _tip_is_on_low_centroid2(props_df, axis_max):
+        x = _mirror_centroid2(x, axis_max)
 
     vmin = colormap_vmin if colormap_vmin is not None else np.nanmin(values)
     vmax = colormap_vmax if colormap_vmax is not None else np.nanmax(values)
